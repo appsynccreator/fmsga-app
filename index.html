@@ -250,7 +250,7 @@
     <iframe
       id="appIframe"
       src="about:blank"
-      allow="camera; microphone; geolocation"
+      allow="camera *; microphone *; geolocation *"
       allowfullscreen
       scrolling="yes"
     ></iframe>
@@ -440,6 +440,9 @@
         }
       }, 8000);
 
+      // Izin kamera harus terpasang SEBELUM src diisi, dengan wildcard agar tetap berlaku walau
+      // halaman Apps Script memuat ulang / berpindah origin (script.google.com <-> googleusercontent.com)
+      iframe.setAttribute('allow', 'camera *; microphone *; geolocation *');
       iframe.src = GAS_URL;
     }
 
@@ -500,6 +503,27 @@
         }
       }, { passive: true });
     }
+
+    // ── DIAGNOSA IZIN KAMERA (buka shell dengan ?diag=1) ──
+    // FMSGA mengirim laporan ke shell lewat postMessage; ditampilkan sebagai kotak kecil di bawah layar.
+    window.addEventListener('message', function(e) {
+      if (!e.data || e.data.type !== 'FMSGA_CAM_DIAG') return;
+      if (!/[?&]diag=1/.test(location.search)) return;
+      var d = e.data, box = document.getElementById('camDiag');
+      if (!box) {
+        box = document.createElement('div');
+        box.id = 'camDiag';
+        box.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:rgba(0,0,0,.88);' +
+          'color:#a7f3d0;font:11px/1.5 monospace;padding:10px 12px;border-radius:10px;word-break:break-all;max-height:45%;overflow:auto';
+        box.onclick = function() { box.remove(); };
+        document.body.appendChild(box);
+      }
+      box.innerHTML = '<b>DIAGNOSA KAMERA (ketuk untuk tutup)</b><br>' +
+        'Patch FMSGA aktif: <b>' + (d.patched ? 'YA' : 'TIDAK') + '</b><br>' +
+        'Izin camera di FMSGA: <b>' + (d.cam === null ? 'tidak terbaca' : (d.cam ? 'DIIZINKAN' : 'DIBLOKIR')) + '</b><br>' +
+        'Iframe di FMSGA (' + (d.iframes ? d.iframes.length : 0) + '):<br>' +
+        (d.iframes || []).map(function(x) { return '• ' + x; }).join('<br>');
+    });
 
     // ── START ──
     window.addEventListener('DOMContentLoaded', () => {
