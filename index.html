@@ -204,6 +204,18 @@
     }
     #appIframe.loaded { opacity: 1; }
 
+    /* ── PEMINDAI QR (melayani aplikasi di dalam iframe) ── */
+    #qrScan { position:fixed; inset:0; z-index:100000; background:#000; display:none; }
+    #qrScan.show { display:block; }
+    #qrScan video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+    #qrScan .qs-top { position:absolute; top:0; left:0; right:0; z-index:3; display:flex; align-items:center; justify-content:space-between;
+      padding:calc(env(safe-area-inset-top) + 12px) 14px 18px; background:linear-gradient(rgba(0,0,0,.75),transparent); color:#fff; font-weight:600; font-size:.9rem; }
+    #qrScan .qs-x { background:rgba(255,255,255,.2); border:1px solid rgba(255,255,255,.4); color:#fff; border-radius:50%; width:38px; height:38px; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+    #qrScan .qs-box { position:absolute; left:50%; top:50%; width:min(260px,70vw); height:min(260px,70vw); transform:translate(-50%,-50%);
+      border:3px solid #17B890; border-radius:18px; z-index:2; box-shadow:0 0 0 9999px rgba(0,0,0,.4); }
+    #qrScan .qs-msg { position:absolute; left:0; right:0; bottom:0; z-index:3; text-align:center; color:#fff; font-size:.82rem;
+      padding:20px 16px calc(env(safe-area-inset-bottom) + 22px); background:linear-gradient(transparent,rgba(0,0,0,.8)); }
+
     /* Animasi */
     @keyframes spin { to { transform: rotate(360deg); } }
     @keyframes popIn {
@@ -299,6 +311,17 @@
       </div>
     </div>
   </div>
+
+  <!-- PEMINDAI QR -->
+  <div id="qrScan">
+    <video id="qrVideo" autoplay playsinline muted></video>
+    <div class="qs-top"><span id="qrTitle">Scan QR Code</span>
+      <button class="qs-x" id="qrClose" aria-label="Tutup"><span class="material-icons-round">close</span></button></div>
+    <div class="qs-box"></div>
+    <div class="qs-msg" id="qrMsg">Arahkan kamera ke QR Code pada alat</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
 
   <script>
     // ── KONFIGURASI ──
@@ -503,6 +526,78 @@
         }
       }, { passive: true });
     }
+
+    // ── PEMINDAI QR UNTUK APLIKASI DI DALAM IFRAME ──
+    // Halaman Apps Script tidak bisa memakai kamera di dalam iframe. Shell ini berada di tingkat paling atas,
+    // jadi kameranya tidak terblokir. Protokol postMessage:
+    //   app -> shell : {type:'K3L_SCAN_REQ', id}
+    //   shell -> app : {type:'K3L_SCAN_ACK', id}  lalu  K3L_SCAN_RES{text} | K3L_SCAN_CANCEL | K3L_SCAN_ERR{msg}
+    (function() {
+      var ov = document.getElementById('qrScan'), video = document.getElementById('qrVideo');
+      var msgEl = document.getElementById('qrMsg');
+      var stream = null, raf = null, last = 0, cur = null;
+      var cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+
+      function send(msg) {
+        if (!cur) return;
+        try { cur.source.postMessage(Object.assign({ id: cur.id }, msg), '*'); } catch (e) {}
+      }
+      function stop() {
+        if (raf) cancelAnimationFrame(raf); raf = null;
+        if (stream) stream.getTracks().forEach(function(t) { t.stop(); });
+        stream = null; video.srcObject = null;
+        ov.classList.remove('show');
+      }
+      function finish(msg) { stop(); send(msg); cur = null; }
+
+      function tick(ts) {
+        raf = requestAnimationFrame(tick);
+        if (!cur || ts - last < 150) return;
+        last = ts;
+        if (video.readyState < video.HAVE_ENOUGH_DATA || !video.videoWidth) return;
+        var sc = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+        cv.width = Math.round(video.videoWidth * sc); cv.height = Math.round(video.videoHeight * sc);
+        cx.drawImage(video, 0, 0, cv.width, cv.height);
+        var d = cx.getImageData(0, 0, cv.width, cv.height);
+        var c = jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+        if (c && c.data) {
+          try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+          finish({ type: 'K3L_SCAN_RES', text: c.data });
+        }
+      }
+
+      function open() {
+        if (typeof jsQR === 'undefined') { finish({ type: 'K3L_SCAN_ERR', msg: 'Pemindai gagal dimuat. Periksa koneksi internet.' }); return; }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          finish({ type: 'K3L_SCAN_ERR', msg: 'Browser ini tidak mendukung kamera.' }); return;
+        }
+        msgEl.textContent = 'Arahkan kamera ke QR Code pada alat';
+        ov.classList.add('show');
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } })
+          .then(function(s) {
+            if (!cur) { s.getTracks().forEach(function(t) { t.stop(); }); return; }
+            stream = s; video.srcObject = s; video.play().catch(function() {});
+            raf = requestAnimationFrame(tick);
+          })
+          .catch(function(e) {
+            var m = 'Izin kamera ditolak. Izinkan kamera untuk aplikasi ini di pengaturan browser/perangkat.';
+            if (e && e.name === 'NotFoundError') m = 'Kamera tidak ditemukan di perangkat ini.';
+            else if (e && e.name === 'NotReadableError') m = 'Kamera sedang dipakai aplikasi lain.';
+            finish({ type: 'K3L_SCAN_ERR', msg: m });
+          });
+      }
+
+      document.getElementById('qrClose').addEventListener('click', function() { finish({ type: 'K3L_SCAN_CANCEL' }); });
+
+      window.addEventListener('message', function(e) {
+        var d = e.data;
+        if (!d || d.type !== 'K3L_SCAN_REQ' || !d.id || !e.source) return;
+        if (cur) finish({ type: 'K3L_SCAN_CANCEL' });      // permintaan sebelumnya dibatalkan
+        cur = { id: d.id, source: e.source };
+        send({ type: 'K3L_SCAN_ACK' });
+        open();
+      });
+    })();
 
     // ── DIAGNOSA IZIN KAMERA (buka shell dengan ?diag=1) ──
     // FMSGA mengirim laporan ke shell lewat postMessage; ditampilkan sebagai kotak kecil di bawah layar.
